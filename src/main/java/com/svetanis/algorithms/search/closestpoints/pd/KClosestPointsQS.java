@@ -1,58 +1,145 @@
 package com.svetanis.algorithms.search.closestpoints.pd;
 
-import static com.google.common.collect.Lists.newArrayList;
-import static com.svetanis.java.base.collect.Lists.newList;
-import static com.svetanis.java.base.utils.Print.print;
-import static com.svetanis.java.base.utils.Random.randomIndex;
-import static com.svetanis.java.base.utils.Swap.swap;
-
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-
-import com.google.common.collect.ImmutableList;
+import java.util.Random;
 
 // given an array of points in a 2D plane,
 // find K closest points to the origin
+// (LC 973's problem, on a List of this package's Point; 0 <= k <= points.size(),
+// any order, and a tie at the kth place may go either way. Rearranges the
+// caller's list, so it must be modifiable.)
+
+// Quickselect on the points themselves: Point orders itself by distance from
+// the origin, so the partition compares points directly. A random pivot
+// lands at its final place with every point no farther than it on its left;
+// k is a RANK inside the current stretch, so moving right subtracts the
+// stretch left behind. The k closest end up first in the list.
+
+// Time complexity: O(n) average -- each partition is linear in its stretch,
+//   though every comparison recomputes two distances (see Point)
+// Worst case: O(n^2), e.g. every distance equal: the pivot lands at the right
+//   end and each call drops one point
+// Space: O(log n) average for the recursion, n deep in the worst case:
+//   10^4 equal distances with k = 1 return, 10^5 overflow the stack. A
+//   three-way partition finishes them in one pass: kClosest2.
+
+// Two methods, the same selection:
+//   kClosest  -- a two-way partition: no farther than the pivot to the left.
+//   kClosest2 -- a three-way partition: closer, EQUAL to the pivot, farther.
+//                When rank k lands anywhere in the equal block the search
+//                stops, so 10^5 equal distances return after one call.
+
+// Siblings in pd/:
+//   KClosestPoints   -- the same quickselect on Distance keys computed once.
+//   KClosestPointsPQ -- Distance keys in a max-heap of k, O(n log k).
+// The parent package solves LC 973 on int[][]: KClosestPointsMaxHeap,
+// KClosestPointsQS, KClosestPointsSort.
 
 public final class KClosestPointsQS {
-	// Time complexity: O(n)
-	// Worst case: O(n^2)
 
-	public static ImmutableList<Point> kClosest(List<Point> points, int k) {
+	private static final Random GENERATOR = new Random();
+
+	public static List<Point> kClosest(List<Point> points, int k) {
 		int n = points.size();
 		if (k <= 0) {
-			return newList(new Point(0, 0));
+			return new ArrayList<>(); // EDGE: no points asked for
 		}
-		int pivot = select(points, 0, n - 1, k);
-		return newList(points.subList(0, pivot + 1));
+		int pivot = select(points, 0, n - 1, k); // SELECT: the k closest end up in 0 .. pivot
+		return new ArrayList<>(points.subList(0, pivot + 1)); // REPORT a copy of the first k
 	}
 
 	private static int select(List<Point> points, int left, int right, int k) {
-		int index = randomIndex(left, right);
-		int pivot = partition(points, left, right, index);
-		int dist = pivot - left + 1;
+		int index = randomIndex(left, right); // PIVOT: random in left .. right
+		int pivot = partition(points, left, right, index); // PARTITION: the pivot's final index
+		int dist = pivot - left + 1; // RANK of the pivot inside this stretch
 		if (dist == k) {
-			return pivot;
+			return pivot; // REPORT: the pivot is the kth closest of the stretch
 		} else if (k < dist) {
-			return select(points, left, pivot, k);
+			// pivot - 1: the pivot is placed and is not the kth. keeping it
+			// hands back the same stretch whenever the pivot is its farthest
+			// point, and with a tie at the kth place that never ends
+			return select(points, left, pivot - 1, k); // KEEP the left side
 		} else {
-			return select(points, pivot + 1, right, k - dist);
+			return select(points, pivot + 1, right, k - dist); // KEEP the right side: k is a rank, so drop the dist passed
 		}
 	}
 
 	// smaller elements to the left
 	public static int partition(List<Point> points, int left, int right, int index) {
-		int i = left;
-		swap(points, right, index);
+		int i = left; // SLOT: where the next point no farther than the pivot goes
+		Collections.swap(points, right, index); // PARK the pivot at the right end
 		Point pivot = points.get(right);
 		for (int j = left; j < right; j++) {
-			if (points.get(j).compareTo(pivot) < 1) {
-				swap(points, i, j);
+			if (points.get(j).compareTo(pivot) < 1) { // TEST: no farther than the pivot (< 1 means <= 0) goes left
+				Collections.swap(points, i, j); // MOVE it into the left block
 				i++;
 			}
 		}
 		// move pivot to its final place
-		swap(points, i, right);
-		return i;
+		Collections.swap(points, i, right); // PLACE the pivot after every point no farther than it
+		return i; // REPORT the pivot's final index
+	}
+
+	private static int select2(List<Point> points, int left, int right, int k) {
+		Block equal = partition2(points, left, right, randomIndex(left, right)); // PARTITION: closer | equal | farther
+		int closer = equal.first() - left; // COUNT: strictly closer than the pivot
+		int notFarther = equal.last() - left + 1; // COUNT: the closer ones plus the ties
+		if (k <= closer) {
+			return select2(points, left, equal.first() - 1, k); // KEEP the closer block: rank k is in it
+		}
+		if (k <= notFarther) {
+			return left + k - 1; // REPORT: rank k lands in the equal block, every key before it is closer or ties
+		}
+		return select2(points, equal.last() + 1, right, k - notFarther); // KEEP the farther block: k is a rank, so drop the notFarther passed
+	}
+
+	// closer to the left, ties with the pivot in the middle, farther to the right
+	private static Block partition2(List<Point> points, int left, int right, int index) {
+		Point pivot = points.get(index); // PIVOT, read before anything moves
+		int closer = left; // SLOT: where the next closer one goes
+		int current = left; // READ: the next one to place
+		int farther = right; // SLOT: where the next farther one goes, from the right end
+		while (current <= farther) { // WALK until the unread middle is empty
+			int c = points.get(current).compareTo(pivot);
+			if (c < 0) {
+				Collections.swap(points, closer, current); // MOVE it into the closer block, on the left
+				closer++;
+				current++;
+			} else if (c > 0) {
+				Collections.swap(points, current, farther); // MOVE it into the farther block, on the right
+				farther--; // the one swapped in is unread, so current stays
+			} else {
+				current++; // KEEP a tie where it is
+			}
+		}
+		return new Block(closer, farther); // REPORT the equal block
+	}
+
+	// the equal block, first and last index inclusive
+	private record Block(int first, int last) {
+	}
+
+	private static int randomIndex(int left, int right) {
+		return GENERATOR.nextInt(right - left + 1) + left; // PICK: right included
+	}
+
+	public static List<Point> kClosest2(List<Point> points, int k) {
+		int n = points.size();
+		if (k <= 0) {
+			return new ArrayList<>(); // EDGE: no points asked for
+		}
+		int last = select2(points, 0, n - 1, k); // SELECT: the k closest end up in 0 .. last
+		return new ArrayList<>(points.subList(0, last + 1)); // REPORT a copy of the first k
+	}
+
+	// every point followed by a space, then a line break
+	private static void print(List<Point> points) {
+		for (Point p : points) {
+			System.out.printf("%s ", p);
+		}
+		System.out.println();
 	}
 
 	public static void main(String[] args) {
@@ -70,10 +157,22 @@ public final class KClosestPointsQS {
 
 		List<Point> points5 = points5();
 		print(kClosest(points5, 2)); // [x=2, y=4], [4, 4]
+
+		print(kClosest(points5(), 0)); // nothing: no point is asked for
+
+		List<Point> tied = new ArrayList<>(List.of(new Point(1, 1), new Point(1, 1)));
+		print(kClosest(tied, 1)); // [x=1, y=1] -- either one
+		print(kClosest2(points5(), 2)); // [x=2, y=4], [4, 4]
+
+		List<Point> same = new ArrayList<>();
+		for (int i = 0; i < 100_000; i++) {
+			same.add(new Point(1, 1));
+		}
+		System.out.println(kClosest2(same, 1).size()); // 1 -- one three-way partition, one call
 	}
 
 	private static List<Point> points1() {
-		List<Point> list = newArrayList();
+		List<Point> list = new ArrayList<>();
 		list.add(new Point(1, 0));
 		list.add(new Point(2, 1));
 		list.add(new Point(0, 1));
@@ -81,7 +180,7 @@ public final class KClosestPointsQS {
 	}
 
 	private static List<Point> points2() {
-		List<Point> list = newArrayList();
+		List<Point> list = new ArrayList<>();
 		list.add(new Point(1, 3));
 		list.add(new Point(3, 4));
 		list.add(new Point(2, -1));
@@ -89,7 +188,7 @@ public final class KClosestPointsQS {
 	}
 
 	private static List<Point> points3() {
-		List<Point> list = newArrayList();
+		List<Point> list = new ArrayList<>();
 		list.add(new Point(1, 1));
 		list.add(new Point(2, 2));
 		list.add(new Point(3, 3));
@@ -97,14 +196,14 @@ public final class KClosestPointsQS {
 	}
 
 	private static List<Point> points4() {
-		List<Point> list = newArrayList();
+		List<Point> list = new ArrayList<>();
 		list.add(new Point(1, 3));
 		list.add(new Point(-2, 2));
 		return list;
 	}
 
 	private static List<Point> points5() {
-		List<Point> list = newArrayList();
+		List<Point> list = new ArrayList<>();
 		list.add(new Point(4, 4));
 		list.add(new Point(2, 4));
 		list.add(new Point(8, 1));
